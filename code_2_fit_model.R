@@ -1,12 +1,13 @@
 # ------------------------------------------------------------------------------
-# Purpose:   Fit the Bayesian hierarchical model and save the estimated
-#            prevalence of opioid misuse by county, by state and for the US
+# Purpose:   Fit the Bayesian hierarchical model and save the base case results:
+#            the model parameters (Table 1) and the estimated prevalence of
+#            opioid misuse by county and by state
 # Input:     code_1_model.stan
 #            data_1_county_input_data.csv
 #            data_2_state_input_data.csv
-# Output:    output_1_county_estimates.csv
-#            output_2_state_estimates.csv (last row: all 50 states)
-#            output_3_parameters.csv
+# Output:    output_1_parameters.csv
+#            output_2_county_estimates.csv
+#            output_5_state_estimates.csv
 # Sampler:   4 chains of 2,000 iterations (1,000 burn-in), seed 11478
 # Run time:  about 40 minutes with 4 cores
 # ------------------------------------------------------------------------------
@@ -59,22 +60,49 @@ fit <- stan(
   seed = 11478, control = list(adapt_delta = 0.95)
 )
 
-# 3. Estimates -----------------------------------------------------------------
+# 3. Model parameters, Table 1 -------------------------------------------------
 
-# Parameters, with R-hat and the effective sample size
-parameters <- summary(fit, pars = c(
+posterior <- summary(fit, probs = c(0.025, 0.975), pars = c(
   "beta_0_p", "beta_p", "sigma_p_intercept",
   "beta_0_m", "beta_m", "sigma_m_intercept",
   "gamma", "r_co", "sd_ky_est"))$summary
-rownames(parameters) <- c(
-  "beta_0_p", paste("beta_p", covariates), "sigma_p_intercept",
-  "beta_0_m", paste("beta_m", covariates), "sigma_m_intercept",
-  "gamma", "r_co MA", "r_co KY", "sd_ky_est")
-print(round(parameters, 3))
-write.csv(parameters, "output_3_parameters.csv")
 
-# Posterior draws of the prevalence: rows are draws, columns are counties
+rate_parameters <- c(
+  "Fixed-effect intercept",
+  "Coefficient for opioid dispensing",
+  "Coefficient for adult smoking",
+  "Coefficient for some college education",
+  "Coefficient for unemployment",
+  "Coefficient for primary care physicians",
+  "Standard deviation of the random-effect intercept")
+
+parameters <- data.frame(
+  group = rep(c("Prevalence rate", "Mortality rate",
+                "Existing prevalence estimates"), c(7, 7, 4)),
+  parameter = c(
+    rate_parameters, rate_parameters,
+    "Scaling coefficient for NSDUH estimates",
+    "Proportion of OUD among opioid misuse in MA",
+    "Proportion of OUD among opioid misuse in KY",
+    "Estimated standard deviation of KY estimates"),
+  name_in_code   = rownames(posterior),
+  posterior_mean = posterior[, "mean"],
+  lower_95CrI    = posterior[, "2.5%"],
+  upper_95CrI    = posterior[, "97.5%"],
+  excludes_zero  = ifelse(posterior[, "2.5%"] > 0 | posterior[, "97.5%"] < 0, "*", ""),
+  n_eff          = posterior[, "n_eff"],
+  Rhat           = posterior[, "Rhat"]
+)
+print(parameters[, c("name_in_code", "posterior_mean", "lower_95CrI",
+                     "upper_95CrI", "n_eff", "Rhat")],
+      digits = 3, row.names = FALSE)
+write.csv(parameters, "output_1_parameters.csv", row.names = FALSE)
+
+# 4. Prevalence of opioid misuse by county and by state ------------------------
+
+# Posterior draws: rows are draws, columns are counties or states
 draws_county <- extract(fit, pars = "p_arr")$p_arr
+draws_state  <- extract(fit, pars = "p_state")$p_state
 
 county_estimates <- data.frame(
   county[, c("state", "fips_code", "county", "population")],
@@ -84,19 +112,14 @@ county_estimates <- data.frame(
   prevalence_lower_95CrI = apply(draws_county, 2, quantile, 0.025),
   prevalence_upper_95CrI = apply(draws_county, 2, quantile, 0.975)
 )
-write.csv(county_estimates, "output_1_county_estimates.csv", row.names = FALSE)
-
-# States, and the US as the population-weighted average in each draw
-draws_us    <- draws_county %*% county$population / sum(county$population)
-draws_state <- cbind(extract(fit, pars = "p_state")$p_state, draws_us)
+write.csv(county_estimates, "output_2_county_estimates.csv", row.names = FALSE)
 
 state_estimates <- data.frame(
-  state = c(state$state, "US"),
+  state = state$state,
   prevalence_mean        = colMeans(draws_state),
   prevalence_median      = apply(draws_state, 2, median),
   prevalence_sd          = apply(draws_state, 2, sd),
   prevalence_lower_95CrI = apply(draws_state, 2, quantile, 0.025),
   prevalence_upper_95CrI = apply(draws_state, 2, quantile, 0.975)
 )
-write.csv(state_estimates, "output_2_state_estimates.csv", row.names = FALSE)
-print(state_estimates[state_estimates$state == "US", ], digits = 3)
+write.csv(state_estimates, "output_5_state_estimates.csv", row.names = FALSE)
